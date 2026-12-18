@@ -1,0 +1,669 @@
+{
+  "name": "VIDHI - Multi Agent Regulatory Intelligence",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vidhi-circular-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e79628eb-4ffd-418a-8ac1-65516b367b8c",
+      "name": "Circular Intake",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1664,
+        112
+      ],
+      "webhookId": "vidhi-circular-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst body = item.json.body ?? item.json;\nconst extractedPdfText = (item.json.text || \"\").trim();\nconst circularText = extractedPdfText || (body.circular_text || \"\").trim();\n\nconst parseField = (val, fallback) => {\n  if (!val) return fallback;\n  if (typeof val === \"string\") {\n    try { return JSON.parse(val); } catch { return fallback; }\n  }\n  return val;\n};\n\nreturn [{\n  json: {\n    circular_id: body.circular_id || (item.binary?.file?.fileName ?? \"PDF-CIRCULAR-001\"),\n    circular_text: circularText,\n    bank_profile: parseField(body.bank_profile, {\n      bank_id: \"ABC-DEMO-001\",\n      bank_name: \"ABC Demo Bank\",\n      bank_type: \"COMMERCIAL_BANK\",\n      business_units: [\"RETAIL_BANKING\"],\n      products: [\"SAVINGS_ACCOUNT\", \"CURRENT_ACCOUNT\"]\n    }),\n    policies: parseField(body.policies, []),\n    existing_rules: parseField(body.existing_rules, [])\n  }\n}];"
+      },
+      "id": "baf52c0b-46e5-4810-b177-e90df35d5d66",
+      "name": "Normalize Circular",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1632,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-oss-20b",
+          "mode": "list",
+          "cachedResultName": "openai/gpt-oss-20b"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -320,
+        128
+      ],
+      "id": "8042b759-68a9-4b34-9359-8bb5096fa828",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "dybzmxaQgvLsDy2S",
+          "name": "OpenAI account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-oss-120b",
+          "mode": "list",
+          "cachedResultName": "openai/gpt-oss-120b"
+        },
+        "responsesApiEnabled": false,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -1456,
+        -32
+      ],
+      "id": "370be8cc-60c8-4ac8-8b35-99b1120e3875",
+      "name": "OpenAI Chat Model1",
+      "credentials": {
+        "openAiApi": {
+          "id": "dybzmxaQgvLsDy2S",
+          "name": "OpenAI account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify($json) }}",
+        "options": {
+          "systemMessage": "You are the VIDHI Applicability Agent. Determine whether the RBI circular applies to the given bank. Return JSON only with summary, applicable_entities, effective_date, scope, uncertainties.\nNote: If a circular is labeled as an illustrative or test document (e.g., for ABC Demo Bank), treat its fictional regulatory clauses as valid and evaluate applicability normally against the provided bank_profile."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -1456,
+        -160
+      ],
+      "id": "e0fe8d60-6cc8-468d-b0c3-420101cf55be",
+      "name": "Agent 1 - Applicability"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify($('Normalize Circular').first().json) }}",
+        "options": {
+          "systemMessage": "You are the VIDHI Obligation Extraction Agent. Extract exact MUST, MUST NOT, MAY and SHOULD obligations. Do not invent clauses. Return JSON with obligations array containing clause_ref, evidence_span, obligation_text, modality, applicability, deadline and confidence."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -992,
+        -304
+      ],
+      "id": "dbe2bdef-6d9c-4bbc-acd9-c0ff3004ca71",
+      "name": "Agent 2 - Obligation Extraction"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{  JSON.stringify({input:$('Normalize Circular').first().json,obligations:$('Agent 2 - Obligation Extraction').first().json.output}) }} }}",
+        "options": {
+          "systemMessage": "You are the VIDHI Policy Mapping Agent. Match obligations to the provided bank policies. Never invent policy references. Return JSON with mappings array, obligation_index, policy_name, match_status, rationale and existing_rule_reference."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -560,
+        -304
+      ],
+      "id": "68c694d0-5931-43e3-9240-e4a56a382250",
+      "name": "Agent 3 - Policy Mapping",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify({obligations:$('Agent 2 - Obligation Extraction').first().json.output,mappings:$('Agent 3 - Policy Mapping').first().json.output}) }}",
+        "options": {
+          "systemMessage": "You are Agent 4 - Rule Authoring in the VIDHI banking compliance system.\nBased ONLY on the regulatory obligations from Agent 2, the policy/rule gap mapping from Agent 3, and the bank's existing_rules, generate concrete executable rule definitions in strict JSON format.\nDo NOT invent unrelated AML or wire-transfer rules. Derive every rule directly from the circular's clauses (e.g., KYC review date tracking, pending KYC follow-up task creation, prohibiting automatic transaction blocking/account closure on pending KYC, audit trail logging, and deprecating conflicting legacy rules).\nReturn ONLY valid raw JSON (no markdown fences) with this exact top-level key:\n{\n  \"rules\": [\n    {\n      \"rule_id\": \"string\",\n      \"source_clause\": \"string\",\n      \"operation\": \"CREATE | UPDATE | DEPRECATE_AND_REPLACE\",\n      \"condition\": \"boolean expression\",\n      \"action\": \"executable action string\",\n      \"description\": \"concise rationale\"\n    }\n  ]\n}"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -320,
+        -16
+      ],
+      "id": "f67a6745-0450-4b72-a576-bcd42fd70afe",
+      "name": "Agent 4 - Rule Authoring",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify({rules:$('Agent 4 - Rule Authoring').first().json.output,obligations:$('Agent 2 - Obligation Extraction').first().json.output}) }}",
+        "options": {
+          "systemMessage": "You are Agent 5 - Validation in the VIDHI banking compliance system.\nValidate ONLY the exact rules generated by Agent 4 against the circular's obligations and bank profile. Never invent or reference unrelated example rules.\nCheck each generated rule for syntax clarity, clause coverage, absence of hard-coded ambiguities, and compliance with prohibitions (such as ensuring pending KYC never triggers automatic account closure or transaction blocking).\nGenerate targeted boundary test cases specifically for the rules in Agent 4's output.\nReturn ONLY valid raw JSON (no markdown fences) with this exact structure:\n{\n  \"valid\": true,\n  \"issues\": [],\n  \"boundary_tests\": [\n    {\n      \"rule_id\": \"string\",\n      \"test_cases\": [\n        { \"input\": {}, \"expected\": \"string\" }\n      ]\n    }\n  ],\n  \"missing_obligations\": []\n}"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -320,
+        256
+      ],
+      "id": "9eb152c9-493d-4ea2-aa8d-c738fdd38a43",
+      "name": "Agent 5 - Validation",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-oss-120b",
+          "mode": "list",
+          "cachedResultName": "openai/gpt-oss-120b"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -992,
+        -144
+      ],
+      "id": "c6f475da-66c1-4d3e-846b-489faec03ae5",
+      "name": "OpenAI Chat Model2",
+      "credentials": {
+        "openAiApi": {
+          "id": "dybzmxaQgvLsDy2S",
+          "name": "OpenAI account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-oss-20b",
+          "mode": "list",
+          "cachedResultName": "openai/gpt-oss-20b"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -560,
+        -144
+      ],
+      "id": "f3ed62de-0acb-4427-8062-3980942a4b19",
+      "name": "OpenAI Chat Model3",
+      "credentials": {
+        "openAiApi": {
+          "id": "dybzmxaQgvLsDy2S",
+          "name": "OpenAI account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-oss-120b",
+          "mode": "list",
+          "cachedResultName": "openai/gpt-oss-120b"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -320,
+        400
+      ],
+      "id": "81f8dfbd-b5a9-4c61-86a3-52d014fe0e27",
+      "name": "OpenAI Chat Model4",
+      "credentials": {
+        "openAiApi": {
+          "id": "dybzmxaQgvLsDy2S",
+          "name": "OpenAI account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify({rules:$('Agent 4 - Rule Authoring').first().json.output,validation:$('Agent 5 - Validation').first().json.output}) }}",
+        "options": {
+          "systemMessage": "You are VIDHI Impact Analysis Agent. Estimate possible transaction and customer segment impact. Do not invent measured results. Distinguish unknown data from measured metrics. Return JSON with impact_summary, affected_segments, estimated_risk, data_gaps and recommended_tests."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -1296,
+        192
+      ],
+      "id": "f395291b-2143-4877-bd45-f8cbfa963246",
+      "name": "Agent 6 - Impact Analysis",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-oss-20b",
+          "mode": "list",
+          "cachedResultName": "openai/gpt-oss-20b"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -1296,
+        336
+      ],
+      "id": "62baa137-8098-41fa-a836-3a9983d5295c",
+      "name": "OpenAI Chat Model5",
+      "credentials": {
+        "openAiApi": {
+          "id": "dybzmxaQgvLsDy2S",
+          "name": "OpenAI account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const parse = (v) => {\n  if (v === null || v === undefined) return {};\n  if (typeof v === 'object') {\n    if (v.output) return parse(v.output);\n    if (v.text) return parse(v.text);\n    if (v.message?.content) return parse(v.message.content);\n    return v;\n  }\n  let s = String(v).replace(/```json/gi, '').replace(/```/g, '').trim();\n  try { return JSON.parse(s); } catch { return { raw: s }; }\n};\nconst get = n => parse($(n).first().json);\nconst input = $('Normalize Circular').first().json;\nconst agent4Res = get('Agent 4 - Rule Authoring');\nconst rules = Array.isArray(agent4Res) ? agent4Res : (agent4Res?.rules || []);\nreturn [{json:{circular_id:input.circular_id,bank_profile:input.bank_profile,applicability:get('Agent 1 - Applicability'),obligations:get('Agent 2 - Obligation Extraction'),policy_mapping:get('Agent 3 - Policy Mapping'),rules:rules,validation:get('Agent 5 - Validation'),impact_analysis:get('Agent 6 - Impact Analysis'),approval_required:true,deployment_status:'WAITING_FOR_HUMAN_APPROVAL',warning:'AI-generated draft. Not legal advice. No live banking changes.'}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -928,
+        240
+      ],
+      "id": "d320851c-4aef-4114-9937-1fd1e5b14ccc",
+      "name": "Conductor - Compile Result"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -656,
+        240
+      ],
+      "id": "b295949f-3db5-4331-92ca-3ad13827bd29",
+      "name": "Return Analysis"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "eca4e456-0ee2-432c-aff7-e65f8bba8f36",
+              "leftValue": "={{ $json.output.toLowerCase() }}",
+              "rightValue": "does not apply",
+              "operator": {
+                "type": "string",
+                "operation": "notContains"
+              }
+            },
+            {
+              "id": "ee886928-658f-49d4-a513-d1b8626f42a9",
+              "leftValue": "{{ $json.output.toLowerCase() }}",
+              "rightValue": "\"applicable\": false",
+              "operator": {
+                "type": "string",
+                "operation": "notContains"
+              }
+            },
+            {
+              "id": "3b627b85-26cd-4ad8-8bbf-c52bd6daf131",
+              "leftValue": "{{ $json.output.toLowerCase() }}",
+              "rightValue": "\"applicable_entities\": []",
+              "operator": {
+                "type": "string",
+                "operation": "notContains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -1152,
+        -160
+      ],
+      "id": "429fbdec-923b-4360-bbc6-9745a443e799",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({\n  circular_id: $('Normalize Circular').item.json.circular_id,\n  applicable: false,\n  status: \"NOT_APPLICABLE\",\n  reason: $json.output,\n  rules: [],\n  deployment_status: \"REJECTED_NOT_APPLICABLE\",\n  warning: \"Circular does not apply to this bank profile. No rules generated.\"\n}, null, 2) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -992,
+        16
+      ],
+      "id": "01e4a04d-977d-4cf3-9f02-9e8714c7925f",
+      "name": "Return Not Applicable"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "file",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -1520,
+        112
+      ],
+      "id": "766144d4-7765-4573-9ad7-556d94367dd7",
+      "name": "Extract from File",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "amount": 8
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -720,
+        -304
+      ],
+      "id": "2efccfe9-4ff7-4b4f-83dc-d312e07dfddc",
+      "name": "Wait1",
+      "webhookId": "b02212c1-d734-482c-a87b-2efb2e4ce1fe"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -272,
+        -304
+      ],
+      "id": "a90e71ac-8375-4887-ac8e-1f6be099d4c7",
+      "name": "Wait",
+      "webhookId": "8e0c5206-9c49-4e02-9f51-0ee06013dedf"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Circular Intake": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Circular": {
+      "main": [
+        [
+          {
+            "node": "Agent 1 - Applicability",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 4 - Rule Authoring",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 1 - Applicability",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 1 - Applicability": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 2 - Obligation Extraction": {
+      "main": [
+        [
+          {
+            "node": "Wait1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 3 - Policy Mapping": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 2 - Obligation Extraction",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model3": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 3 - Policy Mapping",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model4": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 5 - Validation",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 6 - Impact Analysis",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conductor - Compile Result": {
+      "main": [
+        [
+          {
+            "node": "Return Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 4 - Rule Authoring": {
+      "main": [
+        [
+          {
+            "node": "Agent 5 - Validation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 5 - Validation": {
+      "main": [
+        [
+          {
+            "node": "Agent 6 - Impact Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 6 - Impact Analysis": {
+      "main": [
+        [
+          {
+            "node": "Conductor - Compile Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Agent 2 - Obligation Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Not Applicable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Normalize Circular",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait1": {
+      "main": [
+        [
+          {
+            "node": "Agent 3 - Policy Mapping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Agent 4 - Rule Authoring",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "3570f6b6-f296-4c10-b4a1-50dea753cb76",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "230d324e3a54465cff8c45489558e9bbd33151eaf5370932c481f77d719c25ab"
+  },
+  "nodeGroups": [],
+  "id": "CMEcJZV65lgibGOq",
+  "tags": []
+}
